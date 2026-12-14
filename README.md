@@ -55,6 +55,12 @@ Remarques :
   empêcher la connexion.
 - Les identifiants sont stockés dans l'entrée de configuration Home Assistant
   (dans `.storage`). Ils ne sont envoyés qu'aux serveurs Somfy.
+- Les commandes sont envoyées avec la méthode `PATCH` utilisée par l'application
+  officielle sur `/target_temperature`. Les températures des presets sont lues
+  depuis `/heating_modes` lorsque cet endpoint est disponible.
+- Home Assistant s'enregistre comme un « smartphone » du compte (nom
+  `Home Assistant`) et s'associe à chaque thermostat, comme le fait
+  l'application mobile, afin d'être autorisé à lire les données.
 - Un intervalle de 60 secondes ou plus est recommandé pour ménager l'API.
 
 ### Mode local (TaHoma / Connexoon uniquement)
@@ -102,6 +108,10 @@ Configurer** permet de modifier l'intervalle d'interrogation
 - **« Aucun thermostat trouvé »** : le compte doit contenir un thermostat
   compatible. Vérifiez qu'il est bien visible dans l'application Somfy.
 - **Mode local impossible** : le thermostat autonome n'a pas d'API locale.
+- **Accès refusé (HTTP 403) en mode cloud** : lancez
+  `python tools/probe_cloud.py` avec le compte concerné. Le script enregistre
+  Home Assistant comme smartphone, affiche les réponses des endpoints utiles et
+  masque les jetons ; son résultat permet de diagnostiquer le problème.
 - Journaux utiles : **Paramètres → Système → Journaux**, filtre
   `somfy_thermostat`.
 
@@ -124,6 +134,9 @@ custom_components/somfy_thermostat/
 ├── strings.json
 └── translations/
     └── fr.json
+
+tools/
+└── probe_cloud.py    # diagnostic ponctuel de l'API cloud (sans dépendance)
 ```
 
 Avant de publier votre fork, pensez à mettre à jour `codeowners`,

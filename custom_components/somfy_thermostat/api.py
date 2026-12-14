@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
@@ -28,6 +29,9 @@ from .const import (
     CLOUD_API_URL,
     CLOUD_CLIENT_ID,
     CLOUD_CLIENT_SECRET,
+    CLOUD_PHONE_TYPE,
+    CLOUD_SMARTPHONE_NAME,
+    CLOUD_TECHNICAL_ORIGIN_ID,
     CLOUD_TOKEN_URL,
     CLOUD_USER_AGENT,
     LOCAL_API_PATH,
@@ -52,6 +56,10 @@ class SomfyConnectionError(SomfyError):
     """The remote service could not be reached."""
 
 
+class SomfyAccessError(SomfyError):
+    """The account is not allowed to access this resource."""
+
+
 class SomfyNoDevicesError(SomfyError):
     """The account contains no compatible thermostat."""
 
@@ -62,7 +70,7 @@ class ThermostatDescriptor:
 
     thermostat_id: str
     name: str
-    vendor_id: str | None = None
+    vendor_ids: list[str] = field(default_factory=list)
     sensor_id: str | None = None
     model: str | None = None
 
@@ -170,16 +178,36 @@ class SomfyCloudApi:
         session: aiohttp.ClientSession,
         username: str,
         password: str,
+        vendor_id: str | None = None,
     ) -> None:
         self._session = session
         self._username = username
         self._password = password
+        # Stable identifier used by Somfy to recognise this "smartphone".
+        # The official app uses Android's ANDROID_ID; any stable value works.
+        self._vendor_id = vendor_id or uuid.uuid4().hex[:16]
         self._access_token: str | None = None
         self._refresh_token: str | None = None
         self._expires_at: float = 0
         self._descriptors: list[ThermostatDescriptor] = []
         self._info_cache: dict[str, dict[str, Any]] = {}
+        self._vendor_cache: dict[str, str] = {}
+        self._mode_settings: dict[str, dict[str, float]] = {}
         self._auth_lock = asyncio.Lock()
+        self._registered = False
+
+    @property
+    def vendor_id(self) -> str:
+        """Return the smartphone identifier used for this client."""
+        return self._vendor_id
+
+    @property
+    def _headers(self) -> dict[str, str]:
+        return {
+            "User-Agent": CLOUD_USER_AGENT,
+            "Accept": "application/json",
+            "technical_origin-id": CLOUD_TECHNICAL_ORIGIN_ID,
+        }
 
     # -- Authentication -----------------------------------------------------
 
@@ -213,17 +241,20 @@ class SomfyCloudApi:
     async def _async_token_request(self, payload: dict[str, Any]) -> None:
         token: Any = None
         try:
-            # The Somfy token endpoint is used as JSON by the current mobile
-            # app and as form data by older clients. Try JSON first and fall
-            # back to form encoding if the endpoint rejects the body format.
-            for encoding in ("json", "data"):
+            # The official app sends the token request as form data; some older
+            # clients used JSON. Try form encoding first and fall back to JSON
+            # if the endpoint rejects the body format.
+            for encoding in ("data", "json"):
                 request_kwargs: dict[str, Any] = (
-                    {"json": payload} if encoding == "json" else {"data": payload}
+                    {"data": payload} if encoding == "data" else {"json": payload}
                 )
                 async with self._session.post(
-                    CLOUD_TOKEN_URL, timeout=REQUEST_TIMEOUT, **request_kwargs
+                    CLOUD_TOKEN_URL,
+                    headers=self._headers,
+                    timeout=REQUEST_TIMEOUT,
+                    **request_kwargs,
                 ) as response:
-                    if response.status in (400, 415) and encoding == "json":
+                    if response.status in (400, 415) and encoding == "data":
                         continue
                     if response.status in (400, 401, 403):
                         raise SomfyAuthError(
@@ -270,12 +301,12 @@ class SomfyCloudApi:
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         _retry: bool = True,
+        ok_statuses: frozenset[int] = frozenset(),
     ) -> Any:
         await self._async_ensure_token()
         headers = {
+            **self._headers,
             "Authorization": f"Bearer {self._access_token}",
-            "User-Agent": CLOUD_USER_AGENT,
-            "Accept": "application/json",
         }
         url = f"{CLOUD_API_URL}{path}"
         try:
@@ -291,7 +322,19 @@ class SomfyCloudApi:
                     async with self._auth_lock:
                         await self._async_refresh()
                     return await self._async_request(
-                        method, path, params=params, json=json, _retry=False
+                        method,
+                        path,
+                        params=params,
+                        json=json,
+                        _retry=False,
+                        ok_statuses=ok_statuses,
+                    )
+                if response.status in ok_statuses:
+                    return None
+                if response.status == 403:
+                    body = await response.text()
+                    raise SomfyAccessError(
+                        f"HTTP 403 on {path}: {body[:300]}"
                     )
                 if response.status >= 400:
                     body = await response.text()
@@ -313,33 +356,49 @@ class SomfyCloudApi:
         data = await self._async_request("GET", "/api/thermostats")
         results = data.get("results", []) if isinstance(data, dict) else data or []
 
+        # The app registers the current phone before reading thermostat data.
+        # Do the same so that ``all_informations`` is authorised for us.
+        registered = await self._async_register_smartphone()
+
         descriptors: list[ThermostatDescriptor] = []
         for item in results:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             thermostat_id = str(item["id"])
-            vendor_id: str | None = None
+            vendor_ids = [self._vendor_id]
+            if registered:
+                await self._async_associate_smartphone(thermostat_id)
+            await self._async_load_mode_settings(thermostat_id)
             try:
-                smartphone = await self._async_get_smartphone(thermostat_id)
+                listed_vendor_ids = await self._async_get_smartphones(thermostat_id)
             except SomfyAuthError:
                 raise
             except SomfyError as err:
-                # The API needs a registered smartphone to read the thermostat
-                # state, so a thermostat without one cannot be controlled.
-                _LOGGER.warning(
-                    "Skipping thermostat %s: no smartphone identifier (%s)",
+                _LOGGER.debug(
+                    "Could not list smartphones for thermostat %s: %s",
                     thermostat_id,
                     err,
                 )
-                continue
-            else:
-                vendor_id = smartphone
+                listed_vendor_ids = []
+
+            for vendor_id in listed_vendor_ids:
+                if vendor_id not in vendor_ids:
+                    vendor_ids.append(vendor_id)
+
+            if not registered and len(vendor_ids) == 1:
+                # No usable identifier: continue anyway so that the coordinator
+                # reports a precise error instead of pretending there is no
+                # thermostat.
+                _LOGGER.warning(
+                    "No smartphone identifier could be registered for thermostat %s",
+                    thermostat_id,
+                )
 
             descriptors.append(
                 ThermostatDescriptor(
                     thermostat_id=thermostat_id,
                     name=str(item.get("name") or "Somfy Thermostat"),
-                    vendor_id=vendor_id,
+                    vendor_ids=vendor_ids,
                     model=str(item.get("type", {}).get("typeLabel") or "") or None,
                 )
             )
@@ -350,7 +409,134 @@ class SomfyCloudApi:
         self._descriptors = descriptors
         return descriptors
 
-    async def _async_get_smartphone(self, thermostat_id: str) -> str:
+    async def _async_register_smartphone(self) -> bool:
+        """Register Home Assistant as a smartphone of the account.
+
+        Returns True when the vendor id is (or was already) registered.
+        """
+        if self._registered:
+            return True
+
+        payload: dict[str, Any] = {
+            "name": CLOUD_SMARTPHONE_NAME,
+            "vendor_id": self._vendor_id,
+            "phone_type": CLOUD_PHONE_TYPE,
+        }
+        # The app always sends a Firebase push token. Home Assistant has none,
+        # so try without it first and fall back to a harmless placeholder.
+        attempts = (payload, {**payload, "push_token": f"ha-{self._vendor_id}"})
+        last_error: SomfyError | None = None
+        for index, body in enumerate(attempts):
+            try:
+                await self._async_request(
+                    "POST",
+                    "/api/smartphones",
+                    json=body,
+                    ok_statuses=frozenset({409}),
+                )
+            except SomfyAuthError:
+                raise
+            except SomfyError as err:
+                last_error = err
+                if index + 1 < len(attempts):
+                    _LOGGER.debug(
+                        "Smartphone registration attempt failed (%s), retrying", err
+                    )
+                continue
+            self._registered = True
+            _LOGGER.debug(
+                "Registered Home Assistant with Somfy as smartphone %s",
+                self._vendor_id,
+            )
+            return True
+
+        _LOGGER.warning(
+            "Could not register Home Assistant as a Somfy smartphone: %s",
+            last_error,
+        )
+        return False
+
+    async def _async_associate_smartphone(self, thermostat_id: str) -> bool:
+        """Associate this client's smartphone with a thermostat.
+
+        Registering a smartphone (``POST /smartphones``) only creates it on the
+        account; the thermostat API also requires an explicit association via
+        ``POST /thermostats/{id}/smartphones`` before ``all_informations`` is
+        allowed.
+        """
+        body = {
+            "name": CLOUD_SMARTPHONE_NAME,
+            "vendor_id": self._vendor_id,
+        }
+        try:
+            await self._async_request(
+                "POST",
+                f"/api/thermostats/{thermostat_id}/smartphones",
+                json=body,
+                ok_statuses=frozenset({409}),
+            )
+        except SomfyAuthError:
+            raise
+        except SomfyError as err:
+            _LOGGER.debug(
+                "Could not associate smartphone %s with thermostat %s: %s",
+                self._vendor_id,
+                thermostat_id,
+                err,
+            )
+            return False
+
+        _LOGGER.debug(
+            "Associated smartphone %s with thermostat %s",
+            self._vendor_id,
+            thermostat_id,
+        )
+        return True
+
+    async def _async_load_mode_settings(self, thermostat_id: str) -> None:
+        """Cache the target temperature configured for each heating mode.
+
+        ``heating_modes`` is not available on every account (some legacy
+        thermostats answer ``403``), so failures are ignored: the current
+        target temperature is used as a fallback when sending a command.
+        """
+        try:
+            data = await self._async_request(
+                "GET", f"/api/thermostats/{thermostat_id}/heating_modes"
+            )
+        except SomfyAuthError:
+            raise
+        except SomfyError as err:
+            _LOGGER.debug(
+                "Could not read heating modes for thermostat %s: %s",
+                thermostat_id,
+                err,
+            )
+            return
+
+        if not isinstance(data, dict):
+            return
+
+        settings: dict[str, float] = {}
+        for key, value in data.items():
+            temperature = _as_float(value)
+            if temperature is not None:
+                settings[_clean_mode(key)] = temperature
+        if settings:
+            self._mode_settings[thermostat_id] = settings
+            _LOGGER.debug(
+                "Heating mode temperatures for thermostat %s: %s",
+                thermostat_id,
+                settings,
+            )
+
+    async def _async_get_smartphones(self, thermostat_id: str) -> list[str]:
+        """Return candidate smartphone identifiers for a thermostat.
+
+        The ``vendor_id`` is the identifier used by historical clients. Some
+        accounts also expose a numeric ``id``; both are kept as candidates
+        because Somfy may deny access to a stale phone registration.
+        """
         data = await self._async_request(
             "GET", f"/api/thermostats/{thermostat_id}/smartphones"
         )
@@ -360,35 +546,89 @@ class SomfyCloudApi:
             items = data.get("results", [])
         else:
             items = []
+
+        candidates: list[str] = []
         for item in items:
-            if isinstance(item, dict) and item.get("vendor_id"):
-                return str(item["vendor_id"])
-        raise SomfyError("No registered smartphone for this thermostat")
+            if not isinstance(item, dict):
+                continue
+            for key in ("vendor_id", "id"):
+                value = item.get(key)
+                if value is None or value == "":
+                    continue
+                candidate = str(value)
+                if candidate not in candidates:
+                    candidates.append(candidate)
+            _LOGGER.debug(
+                "Thermostat %s smartphone %r: vendor_id=%s id=%s",
+                thermostat_id,
+                item.get("name"),
+                item.get("vendor_id"),
+                item.get("id"),
+            )
+
+        if not candidates:
+            raise SomfyError("No registered smartphone for this thermostat")
+        return candidates
 
     async def _async_get_info(self, descriptor: ThermostatDescriptor) -> dict[str, Any]:
-        if not descriptor.vendor_id:
+        candidates: list[str] = []
+        cached = self._vendor_cache.get(descriptor.thermostat_id)
+        if cached:
+            candidates.append(cached)
+        candidates.extend(
+            vendor_id
+            for vendor_id in descriptor.vendor_ids
+            if vendor_id not in candidates
+        )
+        if not candidates:
             raise SomfyError(
                 f"No smartphone identifier available for {descriptor.name}"
             )
 
         partial = descriptor.thermostat_id in self._info_cache
-        data = await self._async_request(
-            "GET",
-            (
-                f"/api/smartphones/{descriptor.vendor_id}"
-                f"/thermostats/{descriptor.thermostat_id}/all_informations"
-            ),
-            params={"timestamp": 1 if partial else 0},
-        )
-        if not isinstance(data, dict):
-            raise SomfyError("Unexpected thermostat payload")
+        last_error: SomfyError | None = None
+        for vendor_id in candidates:
+            try:
+                data = await self._async_request(
+                    "GET",
+                    (
+                        f"/api/smartphones/{vendor_id}"
+                        f"/thermostats/{descriptor.thermostat_id}/all_informations"
+                    ),
+                    params={"timestamp": 1 if partial else 0},
+                )
+                if not isinstance(data, dict):
+                    raise SomfyError("Unexpected thermostat payload")
+            except (SomfyAuthError, SomfyConnectionError):
+                raise
+            except SomfyError as err:
+                last_error = err
+                _LOGGER.debug(
+                    "Cannot read thermostat %s with smartphone identifier %s: %s",
+                    descriptor.thermostat_id,
+                    vendor_id,
+                    err,
+                )
+                continue
 
-        if partial:
-            merged = {**self._info_cache[descriptor.thermostat_id], **data}
-        else:
-            merged = data
-        self._info_cache[descriptor.thermostat_id] = merged
-        return merged
+            # Remember the identifier that works for this thermostat.
+            self._vendor_cache[descriptor.thermostat_id] = vendor_id
+
+            if partial:
+                merged = {**self._info_cache[descriptor.thermostat_id], **data}
+            else:
+                merged = data
+            self._info_cache[descriptor.thermostat_id] = merged
+            return merged
+
+        raise SomfyError(
+            f"Somfy denied access to thermostat {descriptor.name} "
+            f"({descriptor.thermostat_id}) for every known smartphone "
+            "identifier. Open the thermostat once in the official Somfy app, "
+            "then reload the integration. If it still fails, run "
+            "tools/probe_cloud.py to inspect the account's smartphone "
+            "registrations."
+        ) from last_error
 
     # -- Polling ------------------------------------------------------------
 
@@ -418,9 +658,13 @@ class SomfyCloudApi:
                 mode = _clean_mode(derogation.get("heating_mode")) or mode
 
         if target is None:
-            mode_settings = info.get("mode_settings")
-            if isinstance(mode_settings, dict):
-                target = _as_float(mode_settings.get(mode))
+            payload_mode_settings = info.get("mode_settings")
+            if isinstance(payload_mode_settings, dict):
+                target = _as_float(payload_mode_settings.get(mode))
+
+        mode_settings = self._mode_settings.get(descriptor.thermostat_id)
+        if target is None and isinstance(mode_settings, dict):
+            target = _as_float(mode_settings.get(mode))
 
         preset = CLOUD_MODE_TO_PRESET.get(mode, "none")
         hvac = "off" if mode in ("freeze", "frost", "frost_protection") else "heat"
@@ -436,6 +680,8 @@ class SomfyCloudApi:
             attributes["somfy_mode"] = mode
         if isinstance(derogation, dict) and derogation.get("finish_at"):
             attributes["derogation_end"] = derogation["finish_at"]
+        if isinstance(mode_settings, dict) and mode_settings:
+            attributes["mode_temperatures"] = dict(mode_settings)
         schedule = info.get("schedules")
         if isinstance(schedule, list) and schedule:
             name = schedule[0].get("program_name") if isinstance(schedule[0], dict) else None
@@ -463,14 +709,7 @@ class SomfyCloudApi:
     ) -> None:
         await self._async_send_command(
             thermostat_id,
-            {
-                "heating_mode": "manuel",
-                "derogation_type": "next_mode",
-                "duration": None,
-                "started_at": None,
-                "finish_at": None,
-                "target_temperature": float(temperature),
-            },
+            self._derogation_payload(thermostat_id, "manuel", temperature),
         )
 
     async def async_set_preset_mode(
@@ -479,27 +718,24 @@ class SomfyCloudApi:
         preset: str,
         target_temperature: float | None = None,
     ) -> None:
-        payload: dict[str, Any] = {
-            "derogation_type": "none",
-            "duration": 0,
-            "started_at": None,
-            "finish_at": None,
-            "target_temperature": None,
-        }
         if preset == "none":
-            payload["heating_mode"] = "manuel"
-            payload["derogation_type"] = "next_mode"
-            payload["duration"] = None
-            payload["target_temperature"] = target_temperature
+            mode = "manuel"
+            temperature = target_temperature
         else:
-            payload["heating_mode"] = {
+            mode = {
                 "home": "at_home",
                 "away": "away",
                 "sleep": "sleep",
                 "freeze": "freeze",
                 "geofencing": "geofencing",
             }.get(preset, "manuel")
-        await self._async_send_command(thermostat_id, payload)
+            temperature = self._mode_temperature(
+                thermostat_id, mode, target_temperature
+            )
+        await self._async_send_command(
+            thermostat_id,
+            self._derogation_payload(thermostat_id, mode, temperature),
+        )
 
     async def async_set_hvac_mode(
         self,
@@ -512,11 +748,43 @@ class SomfyCloudApi:
         else:
             await self.async_set_preset_mode(thermostat_id, "none", target_temperature)
 
+    def _mode_temperature(
+        self, thermostat_id: str, mode: str, fallback: float | None
+    ) -> float:
+        """Return the configured temperature for a heating mode."""
+        temperature = self._mode_settings.get(thermostat_id, {}).get(mode)
+        if temperature is None:
+            temperature = fallback
+        if temperature is None:
+            temperature = self._mode_settings.get(thermostat_id, {}).get("manuel")
+        if temperature is None:
+            temperature = 19.0
+        return float(temperature)
+
+    def _derogation_payload(
+        self, thermostat_id: str, mode: str, temperature: float | None
+    ) -> dict[str, Any]:
+        """Build the payload of the app's ``target_temperature`` request.
+
+        The official app always sends numbers (its model uses primitive
+        ``long``/``float`` fields), so ``None`` values must be avoided: the API
+        would otherwise receive ``null`` where it expects a number.
+        """
+        temperature = self._mode_temperature(thermostat_id, mode, temperature)
+        return {
+            "heating_mode": mode,
+            "derogation_type": "further_notice",
+            "duration": -1,
+            "started_at": int(time.time()),
+            "finish_at": -1,
+            "target_temperature": temperature,
+        }
+
     async def _async_send_command(
         self, thermostat_id: str, payload: dict[str, Any]
     ) -> None:
         await self._async_request(
-            "PUT",
+            "PATCH",
             f"/api/thermostats/{thermostat_id}/target_temperature",
             json=payload,
         )

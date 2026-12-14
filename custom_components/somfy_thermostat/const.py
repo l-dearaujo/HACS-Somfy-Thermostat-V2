@@ -15,6 +15,7 @@ CONF_MODE = "mode"
 CONF_HOST = "host"
 CONF_TOKEN = "token"
 CONF_VERIFY_SSL = "verify_ssl"
+CONF_VENDOR_ID = "vendor_id"
 
 MODE_CLOUD = "cloud"
 MODE_LOCAL = "local"
@@ -51,6 +52,16 @@ PRESET_MODES = [
 CLOUD_TOKEN_URL = "https://accounts.somfy.com/oauth/oauth/v2/token"
 CLOUD_API_URL = "https://th1.somfy.com/rest-api"
 CLOUD_USER_AGENT = "okhttp/4.9.0"
+
+# Header sent by the official app on every non-SSO request. The API rejects
+# some operations (notably reading thermostat data) without it.
+CLOUD_TECHNICAL_ORIGIN_ID = "[+6C`g+G/Y\\*?KNAhjtf`~CNhr:62X}3"
+
+# The app registers the phone as a "smartphone" before reading a thermostat.
+# The vendor id is normally Android's Settings.Secure.ANDROID_ID (16 hex
+# characters); Home Assistant registers its own stable id instead.
+CLOUD_SMARTPHONE_NAME = "Home Assistant"
+CLOUD_PHONE_TYPE = 0
 
 # Credentials used by the official "Thermostat Connecté Somfy" mobile app.
 # They identify the app, not the user. The user's own account credentials are

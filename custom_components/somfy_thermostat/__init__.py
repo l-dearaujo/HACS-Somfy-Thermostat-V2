@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -17,6 +18,7 @@ from .const import (
     CONF_HOST,
     CONF_MODE,
     CONF_TOKEN,
+    CONF_VENDOR_ID,
     CONF_VERIFY_SSL,
     DOMAIN,
     MODE_CLOUD,
@@ -31,10 +33,18 @@ PLATFORMS: list[Platform] = [Platform.CLIMATE, Platform.SENSOR]
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up a Somfy thermostat from a config entry."""
     if entry.data[CONF_MODE] == MODE_CLOUD:
+        vendor_id = entry.data.get(CONF_VENDOR_ID)
+        if not vendor_id:
+            # Stable identifier for entries created before vendor ids were
+            # stored in the config entry.
+            vendor_id = hashlib.sha256(
+                f"{entry.entry_id}:{entry.data.get(CONF_USERNAME, '')}".encode()
+            ).hexdigest()[:16]
         api = SomfyCloudApi(
             async_get_clientsession(hass),
             entry.data[CONF_USERNAME],
             entry.data[CONF_PASSWORD],
+            vendor_id,
         )
     else:
         # A dedicated session is needed so that the user can disable certificate

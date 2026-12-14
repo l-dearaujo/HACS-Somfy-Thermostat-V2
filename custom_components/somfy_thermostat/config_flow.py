@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import Mapping
 from typing import Any
 
@@ -28,6 +29,7 @@ from .const import (
     CONF_MODE,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
+    CONF_VENDOR_ID,
     CONF_VERIFY_SSL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -74,11 +76,15 @@ class SomfyThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, Any]:
         """Configure the cloud (mobile app) connection."""
         errors: dict[str, str] = {}
+        vendor_id = getattr(self, "_cloud_vendor_id", None)
+        if vendor_id is None:
+            vendor_id = secrets.token_hex(8)
+            self._cloud_vendor_id = vendor_id
         if user_input is not None:
             username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
             api = SomfyCloudApi(
-                async_get_clientsession(self.hass), username, password
+                async_get_clientsession(self.hass), username, password, vendor_id
             )
             try:
                 await api.async_login()
@@ -107,6 +113,7 @@ class SomfyThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_MODE: MODE_CLOUD,
                         CONF_USERNAME: username,
                         CONF_PASSWORD: password,
+                        CONF_VENDOR_ID: vendor_id,
                     },
                 )
 
@@ -185,8 +192,14 @@ class SomfyThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
                 if is_cloud:
                     username = user_input[CONF_USERNAME].strip()
                     password = user_input[CONF_PASSWORD]
+                    vendor_id = (
+                        entry.data.get(CONF_VENDOR_ID) or secrets.token_hex(8)
+                    )
                     api = SomfyCloudApi(
-                        async_get_clientsession(self.hass), username, password
+                        async_get_clientsession(self.hass),
+                        username,
+                        password,
+                        vendor_id,
                     )
                     await api.async_login()
                     await api.async_discover()
@@ -194,6 +207,7 @@ class SomfyThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
                         **entry.data,
                         CONF_USERNAME: username,
                         CONF_PASSWORD: password,
+                        CONF_VENDOR_ID: vendor_id,
                     }
                 else:
                     host = user_input.get(CONF_HOST, entry.data.get(CONF_HOST, ""))
