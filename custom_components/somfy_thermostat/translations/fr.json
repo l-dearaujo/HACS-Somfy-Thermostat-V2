@@ -1,0 +1,80 @@
+{
+  "config": {
+    "flow_title": "Thermostat Connecté Somfy",
+    "step": {
+      "user": {
+        "title": "Thermostat Connecté Somfy",
+        "description": "Choisissez comment Home Assistant doit joindre votre thermostat.",
+        "menu_options": {
+          "cloud": "Compte cloud Somfy (thermostat Wi-Fi autonome)",
+          "local": "Passerelle locale (TaHoma / Connexoon)"
+        },
+        "menu_option_descriptions": {
+          "cloud": "Utilise le même compte que l'application mobile Somfy. Fonctionne sans box TaHoma.",
+          "local": "Communique directement avec une passerelle TaHoma ou Connexoon en mode développeur."
+        }
+      },
+      "cloud": {
+        "title": "Compte cloud Somfy",
+        "description": "Connectez-vous avec le compte Somfy qui contrôle le thermostat. Les identifiants sont enregistrés dans Home Assistant et ne sont envoyés qu'à Somfy.",
+        "data": {
+          "username": "Adresse e-mail",
+          "password": "Mot de passe"
+        },
+        "data_description": {
+          "username": "L'adresse e-mail utilisée dans l'application Thermostat Connecté Somfy.",
+          "password": "Le mot de passe de ce compte Somfy."
+        }
+      },
+      "local": {
+        "title": "Passerelle locale",
+        "description": "Saisissez l'adresse et le jeton développeur de votre passerelle TaHoma ou Connexoon. Le mode local ne fonctionne que si le thermostat est associé à une telle passerelle.",
+        "data": {
+          "host": "Adresse de la passerelle",
+          "token": "Jeton développeur",
+          "verify_ssl": "Vérifier le certificat SSL"
+        },
+        "data_description": {
+          "host": "Nom d'hôte ou adresse IP, par exemple 192.168.1.20 ou tahoma-1234.local.",
+          "token": "Jeton Bearer généré dans le mode développeur de la passerelle.",
+          "verify_ssl": "À désactiver uniquement si la passerelle utilise un certificat auto-signé non reconnu par Home Assistant."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossible de joindre Somfy. Vérifiez votre connexion réseau.",
+      "invalid_auth": "Somfy a refusé les identifiants.",
+      "invalid_host": "L'adresse de la passerelle n'est pas valide.",
+      "no_devices": "Aucun thermostat compatible n'a été trouvé.",
+      "unknown": "Erreur inattendue. Consultez les journaux de Home Assistant."
+    },
+    "abort": {
+      "already_configured": "Ce compte thermostat est déjà configuré.",
+      "reauth_successful": "La réauthentification a réussi.",
+      "unknown": "Erreur inconnue. Consultez les journaux de Home Assistant."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options du thermostat Somfy",
+        "data": {
+          "scan_interval": "Intervalle d'interrogation (secondes)"
+        },
+        "data_description": {
+          "scan_interval": "Fréquence d'interrogation du thermostat. L'API cloud Somfy n'est pas prévue pour des appels très fréquents ; 60 secondes ou plus est recommandé."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "humidity": {
+        "name": "Humidité"
+      },
+      "battery": {
+        "name": "Batterie"
+      }
+    }
+  }
+}

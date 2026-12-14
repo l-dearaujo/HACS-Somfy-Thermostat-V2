@@ -1,0 +1,80 @@
+{
+  "config": {
+    "flow_title": "Somfy Connected Thermostat",
+    "step": {
+      "user": {
+        "title": "Somfy Connected Thermostat",
+        "description": "Choose how Home Assistant should reach your thermostat.",
+        "menu_options": {
+          "cloud": "Somfy cloud account (standalone Wi-Fi thermostat)",
+          "local": "Local gateway (TaHoma / Connexoon)"
+        },
+        "menu_option_descriptions": {
+          "cloud": "Use the same account as the Somfy thermostat mobile app. Works without a TaHoma box.",
+          "local": "Talk directly to a TaHoma or Connexoon gateway in developer mode."
+        }
+      },
+      "cloud": {
+        "title": "Somfy cloud account",
+        "description": "Sign in with the Somfy account that controls the thermostat. The credentials are stored in Home Assistant and never sent anywhere except Somfy.",
+        "data": {
+          "username": "Email address",
+          "password": "Password"
+        },
+        "data_description": {
+          "username": "The email address used in the Somfy thermostat app.",
+          "password": "The password of that Somfy account."
+        }
+      },
+      "local": {
+        "title": "Local gateway",
+        "description": "Enter the address and developer token of your TaHoma or Connexoon gateway. Local mode only works when the thermostat is paired with such a gateway.",
+        "data": {
+          "host": "Gateway address",
+          "token": "Developer token",
+          "verify_ssl": "Verify the SSL certificate"
+        },
+        "data_description": {
+          "host": "Hostname or IP address, for example 192.168.1.20 or tahoma-1234.local.",
+          "token": "Bearer token generated in the gateway developer mode.",
+          "verify_ssl": "Disable only if the gateway uses a self-signed certificate that Home Assistant does not trust."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to reach Somfy. Check your network connection.",
+      "invalid_auth": "Somfy rejected the credentials.",
+      "invalid_host": "The gateway address is not valid.",
+      "no_devices": "No compatible thermostat was found.",
+      "unknown": "Unexpected error. Check the Home Assistant logs."
+    },
+    "abort": {
+      "already_configured": "This thermostat account is already configured.",
+      "reauth_successful": "Reauthentication was successful.",
+      "unknown": "Unknown error. Check the Home Assistant logs."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Somfy thermostat options",
+        "data": {
+          "scan_interval": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "How often the thermostat is polled. The Somfy cloud API is not designed for very frequent polling; 60 seconds or more is recommended."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "humidity": {
+        "name": "Humidity"
+      },
+      "battery": {
+        "name": "Battery"
+      }
+    }
+  }
+}
